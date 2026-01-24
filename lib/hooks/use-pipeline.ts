@@ -1,6 +1,6 @@
-import { Pipeline, PretrainedOptions, Tensor } from '@xenova/transformers';
+import type { Pipeline, PretrainedOptions, Tensor } from '@xenova/transformers';
 import { useEffect, useState } from 'react';
-import {
+import type {
   InitEventData,
   OutgoingEventData,
   RunEventData,
@@ -31,6 +31,11 @@ export function usePipeline(
   // Using `useEffect` + `useState` over `useMemo` because we need a
   // cleanup function and asynchronous initialization
   useEffect(() => {
+    // Only run in browser environment (not during SSR)
+    if (typeof window === 'undefined') {
+      return;
+    }
+
     const { progress_callback, ...transferableOptions } = options ?? {};
 
     const worker = new Worker(
@@ -83,11 +88,14 @@ export function usePipeline(
 
     const callbacks = new Map<number, (data: PipeReturnType) => void>();
 
-    const onMessageReceived = (e: MessageEvent<OutgoingEventData>) => {
+    const onMessageReceived = async (e: MessageEvent<OutgoingEventData>) => {
       switch (e.data.type) {
         case 'result':
           const { id, data: serializedData } = e.data;
           const { type, data, dims } = serializedData;
+          
+          // Dynamically import Tensor only in browser
+          const { Tensor } = await import('@xenova/transformers');
           const output = new Tensor(type, data, dims);
           const callback = callbacks.get(id);
 

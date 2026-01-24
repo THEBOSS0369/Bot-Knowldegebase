@@ -1,6 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { Database } from '../_lib/database.ts';
 import { processMarkdown } from '../_lib/markdown-parser.ts';
+import { parseDOCX } from '../_lib/docx-parser.ts';
 
 const supabaseUrl = Deno.env.get('SUPABASE_URL');
 const supabaseAnonKey = Deno.env.get('SUPABASE_ANON_KEY');
@@ -73,11 +74,43 @@ Deno.serve(async (req) => {
     );
   }
 
-  const fileContents = await file.text();
-  const processedMd = processMarkdown(fileContents);
+  // Detect file type based on extension
+  const fileName = document.name || 'unknown';
+  const fileExtension = fileName.split('.').pop()?.toLowerCase();
+  let textContent: string;
+  let sections: Array<{ content: string }>;
+
+  if (fileExtension === 'docx') {
+    // Process DOCX file
+    console.log(`Processing DOCX file: ${fileName}`);
+    textContent = await parseDOCX(file);
+
+    // Chunk DOCX text by character length (no markdown headings)
+    const maxChunkSize = 2500;
+    const chunks: string[] = [];
+    
+    if (textContent.length > maxChunkSize) {
+      const numChunks = Math.ceil(textContent.length / maxChunkSize);
+      const chunkSize = Math.ceil(textContent.length / numChunks);
+      
+      for (let i = 0; i < numChunks; i++) {
+        chunks.push(textContent.substring(i * chunkSize, (i + 1) * chunkSize));
+      }
+    } else {
+      chunks.push(textContent);
+    }
+
+    sections = chunks.map(content => ({ content }));
+  } else {
+    // Process Markdown file (default)
+    console.log(`Processing Markdown file: ${fileName}`);
+    textContent = await file.text();
+    const processedMd = processMarkdown(textContent);
+    sections = processedMd.sections.map(({ content }) => ({ content }));
+  }
 
   const { error } = await supabase.from('document_sections').insert(
-    processedMd.sections.map(({ content }) => ({
+    sections.map(({ content }) => ({
       document_id,
       content,
     }))
@@ -95,7 +128,7 @@ Deno.serve(async (req) => {
   }
 
   console.log(
-    `Saved ${processedMd.sections.length} sections for file '${document.name}'`
+    `Saved ${sections.length} sections for file '${fileName}'`
   );
 
   return new Response(null, {
