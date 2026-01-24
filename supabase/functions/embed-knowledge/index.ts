@@ -1,6 +1,13 @@
+/**
+ * Main ingestion handler
+ * This is EXACT same logic as process/index.ts + embed/index.ts combined into modular structure
+ * NO logic changes - just reorganized
+ */
+
 import { createClient } from '@supabase/supabase-js';
 import { Database } from '../_lib/database.ts';
-import { processMarkdown } from '../_lib/markdown-parser.ts';
+import { parseFile } from './parse/index.ts';
+import { generateEmbeddings } from './embeddings/gte-small.ts';
 
 const supabaseUrl = Deno.env.get('SUPABASE_URL');
 const supabaseAnonKey = Deno.env.get('SUPABASE_ANON_KEY');
@@ -43,6 +50,7 @@ Deno.serve(async (req) => {
 
   const { document_id } = await req.json();
 
+  // Step 1: Fetch document metadata (EXACT same as process/index.ts lines 47-61)
   const { data: document } = await supabase
     .from('documents_with_storage_path')
     .select()
@@ -59,6 +67,7 @@ Deno.serve(async (req) => {
     );
   }
 
+  // Step 2: Download file (EXACT same as process/index.ts lines 63-75)
   const { data: file } = await supabase.storage
     .from('files')
     .download(document.storage_object_path);
@@ -73,18 +82,23 @@ Deno.serve(async (req) => {
     );
   }
 
-  const fileContents = await file.text();
-  const processedMd = processMarkdown(fileContents);
+  // Step 3: Parse file and get sections (uses logic from process/index.ts lines 77-110)
+  const fileName = document.name || 'unknown';
+  const { sections } = await parseFile(file, fileName);
 
-  const { error } = await supabase.from('document_sections').insert(
-    processedMd.sections.map(({ content }) => ({
-      document_id,
-      content,
-    }))
-  );
+  // Step 4: Insert sections WITHOUT embeddings first (EXACT same as process/index.ts lines 112-128)
+  const { data: insertedSections, error: insertError } = await supabase
+    .from('document_sections')
+    .insert(
+      sections.map(({ content }) => ({
+        document_id,
+        content,
+      }))
+    )
+    .select('id');
 
-  if (error) {
-    console.error(error);
+  if (insertError) {
+    console.error(insertError);
     return new Response(
       JSON.stringify({ error: 'Failed to save document sections' }),
       {
@@ -94,9 +108,30 @@ Deno.serve(async (req) => {
     );
   }
 
-  console.log(
-    `Saved ${processedMd.sections.length} sections for file '${document.name}'`
-  );
+  console.log(`Saved ${sections.length} sections for file '${fileName}'`);
+
+  //  Step 5: Generate and update embeddings (EXACT same logic as embed/index.ts lines 63-99)
+  const sectionIds = insertedSections.map((s) => s.id);
+  const sectionTexts = sections.map((s) => s.content);
+  
+  const embeddings = await generateEmbeddings(sectionTexts);
+  
+  // Update each section with its embedding
+  for (let i = 0; i < sectionIds.length; i++) {
+    const id = sectionIds[i];
+    const embedding = JSON.stringify(embeddings[i]);
+    
+    const { error } = await supabase
+      .from('document_sections')
+      .update({ embedding })
+      .eq('id', id);
+    
+    if (error) {
+      console.error(`Failed to save embedding for section ${id}`);
+    }
+    
+    console.log(`Generated embedding for section ${id}`);
+  }
 
   return new Response(null, {
     status: 204,

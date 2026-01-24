@@ -33,6 +33,7 @@ export default function FilesPage() {
         <Input
           type="file"
           name="file"
+          accept=".md,.docx"
           className="cursor-pointer w-full max-w-xs"
           onChange={async (e) => {
             const selectedFile = e.target.files?.[0];

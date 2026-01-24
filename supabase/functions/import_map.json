@@ -6,6 +6,7 @@
     "openai": "https://esm.sh/openai@4.10.0",
     "common-tags": "https://esm.sh/common-tags@1.8.2",
     "ai": "https://esm.sh/ai@2.2.13",
+    "mammoth": "https://esm.sh/mammoth@1.6.0",
 
     "mdast-util-from-markdown": "https://esm.sh/v132/mdast-util-from-markdown@2.0.0",
     "mdast-util-to-markdown": "https://esm.sh/v132/mdast-util-to-markdown@2.1.0",
