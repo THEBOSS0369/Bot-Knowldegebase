@@ -1,20 +1,13 @@
+/**
+ * Main ingestion handler
+ * This is EXACT same logic as process/index.ts + embed/index.ts combined into modular structure
+ * NO logic changes - just reorganized
+ */
+
 import { createClient } from '@supabase/supabase-js';
 import { Database } from '../_lib/database.ts';
 import { parseFile } from './parse/index.ts';
-import { chunkText } from './chunking/text-chunker.ts';
-import { generateEmbeddings } from './embeddings/openai.ts';
-
-/**
- * Main ingestion handler
- * Orchestrates: parse → chunk → embed → store
- * 
- * Flow:
- * 1. Download uploaded file from storage
- * 2. Parse file to extract text (dispatches to correct parser)
- * 3. Chunk text into 512-token pieces with 50-token overlap
- * 4. Generate embeddings for all chunks (batched)
- * 5. Store chunks with embeddings in database
- */
+import { generateEmbeddings } from './embeddings/gte-small.ts';
 
 const supabaseUrl = Deno.env.get('SUPABASE_URL');
 const supabaseAnonKey = Deno.env.get('SUPABASE_ANON_KEY');
@@ -55,102 +48,93 @@ Deno.serve(async (req) => {
     },
   });
 
-  try {
-    const { document_id } = await req.json();
+  const { document_id } = await req.json();
 
-    console.log(`[INGESTION] Starting for document_id: ${document_id}`);
+  // Step 1: Fetch document metadata (EXACT same as process/index.ts lines 47-61)
+  const { data: document } = await supabase
+    .from('documents_with_storage_path')
+    .select()
+    .eq('id', document_id)
+    .single();
 
-    // Step 1: Fetch document metadata
-    const { data: document } = await supabase
-      .from('documents_with_storage_path')
-      .select()
-      .eq('id', document_id)
-      .single();
-
-    if (!document?.storage_object_path) {
-      return new Response(
-        JSON.stringify({ error: 'Failed to find uploaded document' }),
-        {
-          status: 500,
-          headers: { 'Content-Type': 'application/json' },
-        }
-      );
-    }
-
-    // Step 2: Download file from storage
-    const { data: file } = await supabase.storage
-      .from('files')
-      .download(document.storage_object_path);
-
-    if (!file) {
-      return new Response(
-        JSON.stringify({ error: 'Failed to download storage object' }),
-        {
-          status: 500,
-          headers: { 'Content-Type': 'application/json' },
-        }
-      );
-    }
-
-    // Step 3: Parse file → text
-    const fileName = document.name || 'unknown';
-    const textContent = await parseFile(file, fileName);
-    console.log(`[INGESTION] Extracted ${textContent.length} characters`);
-
-    // Step 4: Chunk text
-    const chunks = chunkText(textContent);
-    console.log(`[INGESTION] Created ${chunks.length} chunks`);
-
-    // Step 5: Generate embeddings (batched)
-    const chunkTexts = chunks.map((chunk) => chunk.content);
-    const embeddings = await generateEmbeddings(chunkTexts);
-    console.log(`[INGESTION] Generated ${embeddings.length} embeddings`);
-
-    // Step 6: Store chunks with embeddings
-    const sectionsToInsert = chunks.map((chunk, index) => ({
-      document_id,
-      content: chunk.content,
-      embedding: JSON.stringify(embeddings[index]), // pgvector expects JSON string
-    }));
-
-    const { error } = await supabase
-      .from('document_sections')
-      .insert(sectionsToInsert);
-
-    if (error) {
-      console.error('[INGESTION] Failed to save sections:', error);
-      return new Response(
-        JSON.stringify({ error: 'Failed to save document sections' }),
-        {
-          status: 500,
-          headers: { 'Content-Type': 'application/json' },
-        }
-      );
-    }
-
-    console.log(`[INGESTION] ✓ Saved ${chunks.length} sections for '${fileName}'`);
-
+  if (!document?.storage_object_path) {
     return new Response(
-      JSON.stringify({
-        success: true,
-        chunks: chunks.length,
-        fileName,
-      }),
-      {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      }
-    );
-  } catch (error) {
-    console.error('[INGESTION] Error:', error);
-    return new Response(
-      JSON.stringify({
-        error: error instanceof Error ? error.message : 'Unknown error',
-      }),
+      JSON.stringify({ error: 'Failed to find uploaded document' }),
       {
         status: 500,
         headers: { 'Content-Type': 'application/json' },
       }
     );
   }
+
+  // Step 2: Download file (EXACT same as process/index.ts lines 63-75)
+  const { data: file } = await supabase.storage
+    .from('files')
+    .download(document.storage_object_path);
+
+  if (!file) {
+    return new Response(
+      JSON.stringify({ error: 'Failed to download storage object' }),
+      {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' },
+      }
+    );
+  }
+
+  // Step 3: Parse file and get sections (uses logic from process/index.ts lines 77-110)
+  const fileName = document.name || 'unknown';
+  const { sections } = await parseFile(file, fileName);
+
+  // Step 4: Insert sections WITHOUT embeddings first (EXACT same as process/index.ts lines 112-128)
+  const { data: insertedSections, error: insertError } = await supabase
+    .from('document_sections')
+    .insert(
+      sections.map(({ content }) => ({
+        document_id,
+        content,
+      }))
+    )
+    .select('id');
+
+  if (insertError) {
+    console.error(insertError);
+    return new Response(
+      JSON.stringify({ error: 'Failed to save document sections' }),
+      {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' },
+      }
+    );
+  }
+
+  console.log(`Saved ${sections.length} sections for file '${fileName}'`);
+
+  //  Step 5: Generate and update embeddings (EXACT same logic as embed/index.ts lines 63-99)
+  const sectionIds = insertedSections.map((s) => s.id);
+  const sectionTexts = sections.map((s) => s.content);
+  
+  const embeddings = await generateEmbeddings(sectionTexts);
+  
+  // Update each section with its embedding
+  for (let i = 0; i < sectionIds.length; i++) {
+    const id = sectionIds[i];
+    const embedding = JSON.stringify(embeddings[i]);
+    
+    const { error } = await supabase
+      .from('document_sections')
+      .update({ embedding })
+      .eq('id', id);
+    
+    if (error) {
+      console.error(`Failed to save embedding for section ${id}`);
+    }
+    
+    console.log(`Generated embedding for section ${id}`);
+  }
+
+  return new Response(null, {
+    status: 204,
+    headers: { 'Content-Type': 'application/json' },
+  });
 });

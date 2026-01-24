@@ -18,7 +18,7 @@ export default function ChatPage() {
 
   const { messages, input, handleInputChange, handleSubmit, isLoading } =
     useChat({
-      api: `${process.env.NEXT_PUBLIC_SUPABASE_URL}/functions/v1/chat`,
+      api: `${process.env.NEXT_PUBLIC_SUPABASE_URL}/functions/v1/ai-chat`,
     });
 
   const isReady = !!generateEmbedding;
